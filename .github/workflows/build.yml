@@ -1,0 +1,83 @@
+name: Build apps
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            arch: intel
+          - runner: macos-15
+            arch: apple-silicon
+    runs-on: ${{ matrix.runner }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements.txt
+      - name: Crear icono (.icns)
+        run: |
+          mkdir icon.iconset
+          for s in 16 32 128 256 512; do
+            sips -z $s $s assets/icon.png --out icon.iconset/icon_${s}x${s}.png
+            sips -z $((s*2)) $((s*2)) assets/icon.png --out icon.iconset/icon_${s}x${s}@2x.png
+          done
+          iconutil -c icns icon.iconset -o assets/icon.icns
+      - name: Build .app
+        run: pyinstaller --windowed --noconfirm --name "DJ Sync Manager" --icon assets/icon.icns --add-data "assets/icon.png:assets" --osx-bundle-identifier com.bmix.djsyncmanager main.py
+      - name: Firma ad-hoc
+        run: codesign --force --deep --sign - "dist/DJ Sync Manager.app"
+      - name: Instalador .dmg (arrastrar a Aplicaciones)
+        run: |
+          set -e
+          OUT=DJ-Sync-Manager-${{ matrix.arch }}.dmg
+          mkdir dmg && cp -R "dist/DJ Sync Manager.app" dmg/
+          brew install create-dmg || true
+          if command -v create-dmg >/dev/null; then
+            create-dmg --volname "DJ Sync Manager" --background assets/dmg_background.png \
+              --window-pos 200 120 --window-size 600 380 --icon-size 110 \
+              --icon "DJ Sync Manager.app" 160 190 --hide-extension "DJ Sync Manager.app" \
+              --app-drop-link 440 190 "$OUT" dmg/ || rm -f "$OUT"
+          fi
+          if [ ! -f "$OUT" ]; then
+            echo "create-dmg no disponible: usando instalador simple"
+            ln -s /Applications dmg/Applications
+            hdiutil create -volname "DJ Sync Manager" -srcfolder dmg -ov -format UDZO "$OUT"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DJ-Sync-Manager-${{ matrix.arch }}
+          path: DJ-Sync-Manager-${{ matrix.arch }}.dmg
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with: { files: "DJ-Sync-Manager-${{ matrix.arch }}.dmg" }
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements.txt
+      - name: Build .exe
+        run: pyinstaller --windowed --noconfirm --name "DJ Sync Manager" --icon assets/icon.ico --add-data "assets/icon.png;assets" main.py
+      - name: Empaquetar .zip
+        run: Compress-Archive -Path "dist/DJ Sync Manager" -DestinationPath DJ-Sync-Manager-windows.zip
+      - uses: actions/upload-artifact@v4
+        with: { name: DJ-Sync-Manager-windows, path: DJ-Sync-Manager-windows.zip }
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with: { files: DJ-Sync-Manager-windows.zip }
